@@ -371,6 +371,7 @@ const U={view:'dia',dia:t0,saMes:t0.slice(0,7),mes:t0.slice(0,7),agMes:t0.slice(
 imp:{tipo:'dieta',text:'',imgs:[],nomes:[],busy:false,msg:'',res:null,dias:'7',subst:true}};
 
 /* ---------- armazenamento ---------- */
+const SUPA={url:'https://tznsfsqfnhkeuuvfdeyv.supabase.co',key:'sb_publishable_UlOxeYCy9BfRsGP6oseLdQ_5GdN4-Xl'};let sb=null,sbUser=null;
 let db=null,mode='loading',slow=false;const ready={},dirty={},errK={},timers={},chain={};
 const LS='plano2027-v1';
 function loadLocal(){try{const j=JSON.parse(localStorage.getItem(LS)||'null');if(j)for(const k of KEYS)if(j[k])S[k]=merge(k,j[k])}catch(e){}}
@@ -382,9 +383,12 @@ function commit(k){if(mode==='local'){saveLocal();render();return}
 let rq=0;function sched(){if(rq)return;rq=requestAnimationFrame(()=>{rq=0;render()})}
 async function initStore(){
   const tm=setTimeout(()=>{if(mode!=='local'&&!KEYS.every(k=>ready[k])){slow=true;render()}},10000);
+  if(SUPA.url){clearTimeout(tm);return initSupa()}
   let d=null;try{d=window.claude?await window.claude.use('db'):null}catch(e){d=null}
   if(!d){mode='local';clearTimeout(tm);slow=false;loadLocal();render();return}
-  db=d;mode='db';
+  db=d;mode='db';listenAll(tm);
+}
+function listenAll(tm){
   for(const k of KEYS){
     db.doc('plano/'+k).onSnapshot(s=>{
       if(!dirty[k]){if(s.exists){const v=s.data()&&s.data().d;if(v)S[k]=merge(k,clone(v))}else if(!s.metadata.fromCache)S[k]=clone(DEF[k])}
@@ -392,9 +396,34 @@ async function initStore(){
       if(KEYS.every(x=>ready[x]||errK[x])){clearTimeout(tm);slow=false}
       sched()},
     e=>{errK[k]=true;ready[k]=true;sched()});
-  }
-}
-function noteTxt(){if(mode==='local')return '';if(KEYS.some(k=>errK[k]))return 'Não consegui carregar parte dos seus dados agora. Abra o organizador de novo daqui a pouco.';if(slow)return 'Ainda conectando. Suas mudanças ficam esperando a conexão voltar.';if(mode==='loading'||!KEYS.every(k=>ready[k]))return 'Carregando seus dados…';return ''}
+  }}
+/* banco próprio no Supabase, usado na cópia do GitHub */
+const TB='organizador_docs';
+function supaDb(uid){const L={},cur={};let pt=null,busy=null;
+  const pull=async()=>{const{data,error}=await sb.from(TB).select('chave,dados,atualizado_em');
+    if(error){for(const k in L)L[k].forEach(f=>f[1]&&f[1](error));return}
+    const m={};data.forEach(r=>m[r.chave]=r);
+    for(const k in L){const r=m[k],t=r?r.atualizado_em:'-';if(cur[k]===t)continue;cur[k]=t;const snap={exists:!!r,data:()=>r?{d:r.dados}:undefined,metadata:{fromCache:false}};L[k].forEach(f=>f[0](snap))}};
+  const later=()=>{clearTimeout(pt);pt=setTimeout(()=>{busy=(busy||Promise.resolve()).then(pull).catch(()=>{})},30)};
+  sb.channel('org-'+uid).on('postgres_changes',{event:'*',schema:'public',table:TB,filter:'user_id=eq.'+uid},later).subscribe();
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')later()});
+  setInterval(()=>{if(document.visibilityState==='visible')later()},60000);
+  return{doc:p=>{const k=p.split('/')[1];return{
+    set:async o=>{const{data,error}=await sb.from(TB).upsert({user_id:uid,chave:k,dados:o.d,atualizado_em:new Date().toISOString()},{onConflict:'user_id,chave'}).select('atualizado_em').single();if(error)throw error;cur[k]=data.atualizado_em},
+    onSnapshot:(ok,no)=>{(L[k]=L[k]||[]).push([ok,no]);later()}}}}}
+const sbJs='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.js';
+async function initSupa(){mode='loading';render();
+  try{if(!window.supabase)await new Promise((ok,no)=>{const e=document.createElement('script');e.src=sbJs;e.onload=ok;e.onerror=no;document.head.appendChild(e)});
+    sb=window.supabase.createClient(SUPA.url,SUPA.key,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
+    const{data}=await sb.auth.getSession();if(data&&data.session)return startSupa(data.session.user)}
+  catch(e){KEYS.forEach(k=>{errK[k]=true;ready[k]=true});mode='db';render();return}
+  mode='login';U.lg=U.lg||{msg:''};draw()}
+function startSupa(user){sbUser=user;db=supaDb(user.id);mode='db';U.lg=null;const tm=setTimeout(()=>{if(!KEYS.every(k=>ready[k])){slow=true;render()}},10000);listenAll(tm);draw()}
+const vLogin=()=>{const L=U.lg||{msg:''};return `<section class="hero"><div><h1>Meu organizador</h1><p class="sub">Entre com o seu e-mail e a sua senha para ver suas coisas.</p></div></section>
+<div class="card"><form id="lgf" autocomplete="on">${F('E-mail','email',L.email||'','email','id="lge" autocomplete="username" required')}${F('Senha','senha','','password','id="lgp" autocomplete="current-password" required minlength="6"')}
+<div class="acts"><button class="btn pri" data-a="lgin" type="button">Entrar</button><button class="btn" data-a="lgnew" type="button">Criar meu acesso</button></div>
+${L.msg?`<p class="hint" role="status">${esc(L.msg)}</p>`:''}</form></div>`};
+function noteTxt(){if(mode==='login')return '';if(mode==='local')return '';if(KEYS.some(k=>errK[k]))return 'Não consegui carregar parte dos seus dados agora. Abra o organizador de novo daqui a pouco.';if(slow)return 'Ainda conectando. Suas mudanças ficam esperando a conexão voltar.';if(mode==='loading'||!KEYS.every(k=>ready[k]))return 'Carregando seus dados…';return ''}
 
 /* ---------- pedir ao Claude ---------- */
 const SMP={done:false,ok:false,img:false,types:'image/*',fn:null};let ctl=null;
@@ -732,11 +761,11 @@ ${M.tipo==='dieta'?`<div class="g2" style="margin-top:12px"><label class="f"><sp
 ${M.msg?`<p class="hint" role="status">${esc(M.msg)}</p>`:''}</div>
 ${M.res?prevImp():''}`};
 
-V.dados=()=>`<section class="hero"><div><h1>Cores e dados</h1><p class="sub">${mode==='local'?'Agora seus dados estão salvos só neste aparelho.':'Tudo fica salvo na sua conta do Claude e aparece no celular e no computador.'}</p></div></section>
+V.dados=()=>`<section class="hero"><div><h1>Cores e dados</h1><p class="sub">${mode==='local'?'Agora seus dados estão salvos só neste aparelho.':sb?'Tudo fica salvo no seu banco e aparece no celular e no computador.':'Tudo fica salvo na sua conta do Claude e aparece no celular e no computador.'}</p></div></section>
 <div class="card">${head('palette','Cores do organizador')}<div class="sws">${PALS.map(([k,n,a,b])=>`<button class="sw${(S.ano.tema||'lavanda')===k?' on':''}" data-a="pal" data-p="${k}" aria-pressed="${(S.ano.tema||'lavanda')===k}"><i style="background:linear-gradient(140deg,${a},${b})"></i>${n}</button>`).join('')}</div><p class="hint">O modo claro ou escuro segue o do seu celular.</p></div>
 <div class="card"><label class="f"><span>Como você quer ser chamada</span><input data-k="ano" data-p="nome" value="${esc(S.ano.nome)}"></label>
 <label class="f"><span>Meta de água por dia (copos)</span><input type="number" min="1" max="16" inputmode="numeric" data-k="mente" data-p="agua.meta" value="${esc(S.mente.agua.meta)}"></label></div>
-<div class="card">${head('download','Backup')}<p>Copie uma cópia de tudo para guardar onde quiser, ou cole um backup para restaurar.</p><div class="acts"><button class="btn" data-a="bkcopy">${ic('copy')} Copiar backup</button><button class="btn" data-a="bkrest">Restaurar backup</button></div></div>`;
+<div class="card">${head('download','Backup')}<p>Copie uma cópia de tudo para guardar onde quiser, ou cole um backup para restaurar.</p><div class="acts"><button class="btn" data-a="bkcopy">${ic('copy')} Copiar backup</button><button class="btn" data-a="bkrest">Restaurar backup</button></div>${sb&&sbUser?`<p class="hint">Você entrou como ${esc(sbUser.email||'')}.</p><div class="acts"><button class="btn" data-a="sair">Sair</button></div>`:''}</div>`;
 
 /* ---------- navegação ---------- */
 const NAV=[['dia','Meu dia','home'],['atracao','Lei da atração','star'],['ori','Meu Ori','flame'],['ano','Meu 2027','target'],['roteiro','Meu roteiro','heart'],['compras','Lista de compras','basket'],['contas','Minhas contas','wallet'],['agenda','Agenda','calendar'],['alimentacao','Alimentação','food'],['receitas','Receitas','book'],['treinos','Treinos','dumbbell'],['saude','Minha saúde','pulse'],['rotina','Minha rotina','listcheck'],['oracoes','Orações e manhã','sun'],['cabelo','Cuidados do cabelo','sparkle'],['estudos','Estudos','cap']];
@@ -748,7 +777,7 @@ const tb=([k,t,i])=>`<a href="#${k}" data-nav="${k}">${ic(i)}<span>${t}</span></
 $('#tabs').innerHTML=tb(['dia','Hoje','home'])+tb(['agenda','Agenda','calendar'])+`<button class="tabfab" data-a="quick" aria-label="Adicionar">${ic('plus')}</button>`+tb(['contas','Contas','wallet'])+`<button class="tb" data-a="mais">${ic('grid')}<span>Mais</span></button>`}
 let pend=false;
 function render(){const a=document.activeElement;if(a&&a.closest&&a.closest('#main')&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)&&a.type!=='checkbox'&&a.type!=='file'){pend=true;return}draw()}
-function draw(){pend=false;const v=U.view,n=noteTxt();const pal=PALS.some(p=>p[0]===S.ano.tema)?S.ano.tema:'lavanda';if(document.documentElement.dataset.pal!==pal)document.documentElement.dataset.pal=pal;$('#main').innerHTML=(n?`<div class="note" role="status">${esc(n)}</div>`:'')+V[v]();
+function draw(){pend=false;const v=U.view,n=noteTxt();const pal=PALS.some(p=>p[0]===S.ano.tema)?S.ano.tema:'lavanda';if(document.documentElement.dataset.pal!==pal)document.documentElement.dataset.pal=pal;$('#main').innerHTML=(n?`<div class="note" role="status">${esc(n)}</div>`:'')+(mode==='login'?vLogin():V[v]());
 $('#crumb').textContent=titleOf(v);document.querySelectorAll('[data-nav]').forEach(a=>{const on=a.dataset.nav===v;a.classList.toggle('on',on);on?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current')});
 const rn=$('#rotnav');if(rn)rn.textContent=rotTitle();$('#av').textContent=((S.ano.nome||'V').trim()[0]||'V').toUpperCase()}
 document.addEventListener('focusout',()=>setTimeout(()=>{if(pend)render()},0));
@@ -809,6 +838,13 @@ openSheet(isNew?'Nova conta':'Editar conta',body,f=>{if(!String(f.desc||'').trim
 function toggleIn(k,l,id){if(!can(k))return;const f=S[k][l],d=U.dia,a=f[d]||[];f[d]=a.includes(id)?a.filter(x=>x!==id):[...a,id];if(!f[d].length)delete f[d];commit(k)}
 const ERR={cancelled:'Parei. Quando quiser, toque em Organizar de novo.',not_granted:'O organizador está sem permissão para usar o Claude nesta visita. Abra a página de novo e permita quando aparecer o aviso.',sampling_disabled:'O Claude não está disponível para esta conta agora.',rate_limited:'Muitos pedidos agora. Espere um pouco e tente de novo.',image_rejected:'Não consegui ler essa foto. Tente outra imagem, em JPG ou PNG.',images_unavailable:'Fotos não funcionam aqui. Cole o texto.',invalid_json:'Não consegui organizar desta vez. Toque em Organizar de novo.',refused:'Não consegui organizar esse conteúdo.',prompt_too_large:'O texto é grande demais. Cole uma parte de cada vez.',session_expired:'Sua sessão no Claude expirou. Entre de novo e tente outra vez.'};
 const A={
+lgin:async()=>{const e=($('#lge')||{}).value||'',p=($('#lgp')||{}).value||'';U.lg=U.lg||{};U.lg.email=e.trim();if(!e.trim()||!p){U.lg.msg='Preencha o e-mail e a senha.';draw();return}
+  U.lg.msg='Entrando…';draw();const{data,error}=await sb.auth.signInWithPassword({email:e.trim(),password:p});
+  if(error){U.lg.msg=/confirm/i.test(error.message)?'Falta confirmar o seu e-mail. Abra o e-mail do Supabase, toque no link e depois entre aqui.':'E-mail ou senha não conferem. Confira e tente de novo.';draw();return}startSupa(data.user)},
+lgnew:async()=>{const e=($('#lge')||{}).value||'',p=($('#lgp')||{}).value||'';U.lg=U.lg||{};U.lg.email=e.trim();if(!e.trim()||p.length<6){U.lg.msg='Escreva o seu e-mail e uma senha com pelo menos 6 letras ou números.';draw();return}
+  U.lg.msg='Criando…';draw();const{data,error}=await sb.auth.signUp({email:e.trim(),password:p,options:{emailRedirectTo:location.href.split('#')[0]}});
+  if(error){U.lg.msg='Não deu certo: '+error.message;draw();return}if(data.session)return startSupa(data.user);U.lg.msg='Pronto. Mandei um e-mail para '+e.trim()+'. Toque no link dele e depois volte aqui e toque em Entrar.';draw()},
+sair:async()=>{if(sb)await sb.auth.signOut();location.reload()},
 menu:()=>setDrawer(!$('#drawer').classList.contains('open')),
 mais:()=>openSheet('Tudo no seu organizador',appGrid([...NAV,...NAV2]),()=>{},{},'Fechar'),
 goapp:d=>{closeSheet();setDrawer(false);go(d.v)},
@@ -876,6 +912,7 @@ document.addEventListener('click',e=>{
   const sa=e.target.closest('[data-sa]');if(sa&&SH){const k=sa.dataset.sa;if(/Excluir/.test(k)&&!sa.dataset.arm){sa.dataset.arm='1';sa.textContent='Toque de novo para confirmar';return}const fn=SH.acts[k];if(fn&&fn(formData())!==false)closeSheet();return}
   const el=e.target.closest('[data-a]');if(!el)return;const a=el.dataset.a;if(A[a]){e.preventDefault();A[a](el.dataset,el)}});
 document.addEventListener('submit',e=>{const fm=e.target;
+  if(fm.id==='lgf'){e.preventDefault();A.lgin();return}
   if(fm.id==='shf'){e.preventDefault();if(!SH)return;if(SH.save(formData())!==false)closeSheet();return}
   if(fm.dataset.form==='compra'){e.preventDefault();const f=Object.fromEntries(new FormData(fm));if(!String(f.nome||'').trim())return;if(!can('compras'))return;U.lastCat=f.cat;S.compras.itens.push({id:uid(),nome:f.nome.trim(),qtd:String(f.qtd||'').trim(),cat:f.cat,ok:false,origem:'manual'});commit('compras');draw();const i=$('#cnome');if(i)i.focus()}});
 const setPath=(o,p,v)=>{const ks=p.split('.');let c=o;for(let i=0;i<ks.length-1;i++){if(!c[ks[i]]||typeof c[ks[i]]!=='object')c[ks[i]]={};c=c[ks[i]]}c[ks[ks.length-1]]=v};
